@@ -1,6 +1,6 @@
 ---
 name: langfuse-v4-trace-tagging
-description: For Langfuse v4 ONLY (on Langfuse v3 use the langfuse-v3-trace-tagging skill instead). Add, remove and query tag-like labels on existing Langfuse traces/sessions. Use when the user asks to tag or label a Langfuse session, apply topic tags to a coding session, find traces by tag/label, or remove labels. Needed because Langfuse v4 tags are immutable after creation; labels are stored as categorical scores through a bundled helper script. Accepts an optional comma-separated list of suggested tags as its argument (e.g. `tag1,tag2`) to bias classification toward a known set.
+description: For Langfuse v4 ONLY (on Langfuse v3 use the langfuse-v3-trace-tagging skill instead). Add, remove and query tag-like labels on existing Langfuse traces/sessions. Use when the user asks to tag or label a Langfuse session, apply topic tags to a coding session, find traces by tag/label, browse all tags or build a tag index, or remove labels. Needed because Langfuse v4 tags are immutable after creation; labels are stored as categorical scores through a bundled helper script. Accepts an optional comma-separated list of suggested tags as its argument (e.g. `tag1,tag2`) to bias classification toward a known set.
 ---
 
 # Langfuse Trace Tagging (Langfuse v4)
