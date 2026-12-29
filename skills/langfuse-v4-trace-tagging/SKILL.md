@@ -92,6 +92,12 @@ python3 scripts/lf_labels.py sync-topics --only-topic docker --write            
 
 `sync-topics` compares every `tag` score with the `tag-topic` scores and creates the missing ones; orphan or duplicate topic scores are deleted (slow, see above). It is a dry run unless `--write` is given: show the user the plan first.
 
+**Browsing all tags**: the UI lists only a few values, so generate a page instead. It groups tags by topic, with a filter box and links to sessions and traces. It is a snapshot (re-run to refresh), holds IDs, trace names, dates and tags only, and leaves out real tags.
+
+```bash
+python3 scripts/lf_labels.py index --out tags.html
+```
+
 **In the UI**: filter `tag-topic` in the sidebar (Categorical Scores) or with `scores.tag-topic:<topic>`, then narrow by `tag`.
 
 Both removal forms queue all deletions at once; Langfuse works through them in the background, so tell the user to expect roughly 2 minutes per label before `traces`/`query` stop showing it.

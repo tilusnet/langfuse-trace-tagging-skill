@@ -39,6 +39,7 @@ Usage:
     lf_labels.py remove  --undo-file undo.json            |  --session SID --trace TID --tag TAG
     lf_labels.py query   --tag A [--tag B] [--match any|all] [--session SID] [--no-legacy-tags] [--details]
     lf_labels.py query   --topic T [--topic U] [--match any|all] [--session SID] [--details]
+    lf_labels.py index   --out tags.html                                       (browsable page of all tags)
     lf_labels.py sync-topics [--session SID] [--only-topic T] [--write]       (dry run unless --write)
 
 labels.json:  {"<traceId>": ["tag-a", "tag-b"], ...}
@@ -48,6 +49,7 @@ import base64
 import collections
 import concurrent.futures
 import hashlib
+import html
 import json
 import os
 import sys
@@ -484,6 +486,119 @@ def cmd_query(a):
         print(line)
 
 
+# ----------------------------------------------------------------------------- index
+def _roots_for(trace_ids):
+    """traceId -> root observation (basic + trace_context, never io) for the given traces."""
+    ids, out = sorted(trace_ids), {}
+    for i in range(0, len(ids), TRACE_CHUNK):
+        conds = [{"type": "stringOptions", "column": "traceId", "operator": "any of", "value": ids[i:i + TRACE_CHUNK]},
+                 {"type": "boolean", "column": "isRootObservation", "operator": "=", "value": True}]
+        cursor = None
+        while True:
+            params = {"filter": json.dumps(conds), "fields": "basic,trace_context", "limit": OBS_PAGE}
+            if cursor:
+                params["cursor"] = cursor
+            st, d = http("GET", "/api/public/v2/observations", params)
+            if st != 200:
+                sys.exit(f"observations v2 read failed: HTTP {st} {json.dumps(d)[:200]}")
+            for r in d.get("data", []):
+                out.setdefault(r["traceId"], r)
+            cursor = (d.get("meta") or {}).get("cursor")
+            if not cursor:
+                break
+    return out
+
+
+INDEX_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Langfuse Trace Tag Index</title>
+<style>
+:root{color-scheme:light dark}
+body{font:15px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem}
+input{font:inherit;width:100%%;padding:.5rem;box-sizing:border-box}
+summary{cursor:pointer}
+.tag{margin:.3rem 0 .3rem 1rem}
+.n{opacity:.6}
+ul{margin:.2rem 0 .6rem}
+</style></head><body>
+<h1>Langfuse Trace Tag Index</h1>
+<p class="n">%(summary)s</p>
+<input id="q" type="search" placeholder="Filter tags, e.g. traefik" autofocus>
+%(body)s
+<script>
+document.getElementById("q").addEventListener("input", function () {
+  var q = this.value.trim().toLowerCase();
+  document.querySelectorAll(".topic").forEach(function (topic) {
+    var any = false;
+    topic.querySelectorAll(".tag").forEach(function (tag) {
+      var hit = tag.dataset.tag.toLowerCase().indexOf(q) !== -1;
+      tag.hidden = !hit;
+      any = any || hit;
+    });
+    topic.hidden = !any;
+    topic.open = !!q && any;
+  });
+});
+</script></body></html>
+"""
+
+
+def cmd_index(a):
+    """Write a static HTML page: topics -> tags -> sessions -> traces, linked to Langfuse."""
+    st, d = http("GET", "/api/public/projects")
+    if st != 200 or not d.get("data"):
+        sys.exit(f"could not read the project: HTTP {st}")
+    project = d["data"][0]
+    base = f"{_creds()[2]}/project/{urllib.parse.quote(project['id'], safe='')}"
+
+    by_tag = {}
+    for s in _all_scores(a.name):
+        by_tag.setdefault(s["value"], set()).add(s["traceId"])
+    all_traces = set().union(*by_tag.values()) if by_tag else set()
+    roots = _roots_for(all_traces)
+
+    def link(kind, ident, text):
+        url = f"{base}/{kind}/{urllib.parse.quote(ident, safe='')}"
+        return f'<a href="{html.escape(url)}" target="_blank" rel="noopener">{html.escape(text)}</a>'
+
+    def start(t):
+        return (roots.get(t) or {}).get("startTime") or ""
+
+    def tag_block(tag):
+        sessions = {}
+        for t in sorted(by_tag[tag], key=start, reverse=True):
+            sessions.setdefault((roots.get(t) or {}).get("sessionId"), []).append(t)
+        items = []
+        for sid, traces in sessions.items():
+            head = link("sessions", sid, f"session {sid}") if sid else "no session found"
+            rows = "".join(
+                "<li>" + link("traces", t, f"{start(t)[:16].replace('T', ' ') or '?'}  "
+                              f"{(roots.get(t) or {}).get('traceName') or (roots.get(t) or {}).get('name') or t}") + "</li>"
+                for t in traces)
+            items.append(f"<li><details><summary>{head} <span class=n>{len(traces)} trace(s)</span></summary><ul>{rows}</ul></details></li>")
+        return (f'<details class="tag" data-tag="{html.escape(tag)}"><summary>{html.escape(tag)} '
+                f'<span class=n>{len(by_tag[tag])}</span></summary><ul>{"".join(items)}</ul></details>')
+
+    topics = {}
+    for tag in by_tag:
+        topics.setdefault(topic_of(tag) or "(no topic)", []).append(tag)
+
+    def size(tp):
+        return len(set().union(*(by_tag[x] for x in topics[tp])))
+
+    body = "\n".join(
+        f'<details class="topic"><summary><b>{html.escape(tp)}</b> <span class=n>{size(tp)} trace(s), {len(topics[tp])} tag(s)</span></summary>'
+        + "".join(tag_block(x) for x in sorted(topics[tp], key=lambda x: (-len(by_tag[x]), x))) + "</details>"
+        for tp in sorted(topics, key=lambda tp: (-size(tp), tp)))
+    summary = (f"{len(by_tag)} tags in {len(topics)} topics on {len(all_traces)} traces. Project {html.escape(str(project.get('name')))}. "
+               f"Snapshot taken {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}; real trace tags are not included.")
+    with open(a.out, "w", encoding="utf-8") as f:
+        f.write(INDEX_PAGE % {"summary": summary, "body": body})
+    missing = len(all_traces - set(roots))
+    print(f"wrote {a.out}: {len(by_tag)} tags, {len(topics)} topics, {len(all_traces)} traces"
+          + (f" ({missing} without a root observation: no session/date shown)" if missing else ""))
+
+
 # ----------------------------------------------------------------------------- main
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -498,6 +613,7 @@ def main():
     s = sub.add_parser("remove"); s.add_argument("--undo-file"); s.add_argument("--session"); s.add_argument("--trace"); s.add_argument("--tag"); s.set_defaults(fn=cmd_remove)
     s = sub.add_parser("query"); s.add_argument("--tag", action="append"); s.add_argument("--topic", action="append"); s.add_argument("--match", choices=("any", "all"), default="any")
     s.add_argument("--session"); s.add_argument("--no-legacy-tags", action="store_true"); s.add_argument("--details", action="store_true"); s.set_defaults(fn=cmd_query)
+    s = sub.add_parser("index"); s.add_argument("--out", required=True, help="HTML file to write"); s.set_defaults(fn=cmd_index)
     s = sub.add_parser("sync-topics"); s.add_argument("--session"); s.add_argument("--write", action="store_true", help="apply the plan (default: dry run)")
     s.add_argument("--only-topic", action="append", help="restrict creates/deletes to this topic (repeatable), e.g. for a pilot")
     s.set_defaults(fn=cmd_sync_topics)
